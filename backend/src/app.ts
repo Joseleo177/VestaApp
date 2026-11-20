@@ -16,17 +16,27 @@ export function createApp() {
 
   app.use(helmet());
 
-  // CORS_ORIGIN puede ser un string con URLs separadas por coma
+  // CORS_ORIGIN puede ser un string con URLs separadas por coma. Se tolera
+  // escribirlas sin protocolo o con "/" final: "dominio.com" casa con
+  // "https://dominio.com" (el navegador siempre manda el origen completo).
+  const normalize = (o: string) => o.trim().toLowerCase().replace(/\/+$/, "");
   const allowedOrigins = env.corsOrigin
     .split(",")
-    .map((o) => o.trim())
+    .map(normalize)
     .filter(Boolean);
+  const isAllowed = (origin: string) => {
+    const o = normalize(origin);
+    const host = o.replace(/^https?:\/\//, "");
+    return allowedOrigins.some((a) =>
+      /^https?:\/\//.test(a) ? a === o : a === host
+    );
+  };
   app.use(
     cors({
       origin: (origin, cb) => {
         // Permitir requests sin origin (curl, Postman, server-to-server)
         if (!origin) return cb(null, true);
-        if (allowedOrigins.includes(origin)) return cb(null, true);
+        if (isAllowed(origin)) return cb(null, true);
         cb(new Error(`CORS: origen no permitido — ${origin}`));
       },
       credentials: true,
