@@ -68,6 +68,8 @@ function serializeCharge(charge: import("../models/Charge").Charge) {
     overdue: isOverdue(charge),
     amountDue: amountDue(charge),
     amountDueDivisas: isPartial ? amountDue(charge, PaymentCurrency.DIVISAS) : Number(charge.amount),
+    /** Lo que falta si se paga en Bs (cuotas con `bsPrice`); null si cuesta lo mismo. */
+    amountDueBs: charge.bsPrice != null ? amountDue(charge, PaymentCurrency.BS) : null,
     writeOff:
       Number(charge.writeOffAmount) > 0
         ? {

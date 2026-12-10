@@ -35,6 +35,20 @@ type Filter = "OPEN" | "PAID" | "ALL";
 
 const isOpen = (c: Charge) => c.status === ChargeStatus.PENDING || c.status === ChargeStatus.PARTIAL;
 const due = (c: Charge) => Number(c.amountDue ?? c.amount);
+/**
+ * Precio en Bs de la cuota. Si ya tiene abonos, lo que importa es cuánto le
+ * falta pagando en Bs: un abono en Bs contra el precio en Bs puede cubrir el
+ * monto en divisas (la fila dice $0,00) y aun así dejar un resto.
+ */
+function bsNote(c: Charge): string {
+  const leftBs = Number(c.amountDueBs ?? 0);
+  if (c.status === ChargeStatus.PARTIAL && c.amountDueBs != null) {
+    return leftBs > 0.005
+      ? `falta ${formatCurrency(leftBs, c.currency)} si paga en Bs`
+      : "nada pendiente si paga en Bs";
+  }
+  return `${formatCurrency(Number(c.bsPrice), c.currency)} si paga en Bs`;
+}
 /** Mora que ya va dentro de lo que se debe: cuota sin abonos, vencida y con mora. */
 const moraIn = (c: Charge) =>
   c.status === ChargeStatus.PENDING && c.overdue ? Number(c.moraAmount ?? 0) : 0;
@@ -370,7 +384,7 @@ export function PropertyChargesModal({ property, open, onClose }: PropertyCharge
                       {[
                         c.description,
                         isOpen(c) && `Vence ${formatDate(c.dueDate)}`,
-                        isOpen(c) && c.bsPrice != null && c.bsPrice !== c.amount && `${formatCurrency(c.bsPrice, c.currency)} si paga en Bs`,
+                        isOpen(c) && c.bsPrice != null && c.bsPrice !== c.amount && bsNote(c),
                         c.status === ChargeStatus.PARTIAL && paid > 0 && `Abonó ${formatCurrency(paid, c.currency)}`,
                         c.pendingPayment && "Pago en revisión",
                       ]

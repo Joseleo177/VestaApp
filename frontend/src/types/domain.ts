@@ -129,6 +129,8 @@ export interface Charge {
   overdue?: boolean;
   amountDue?: number;
   amountDueDivisas?: number;
+  /** Lo que falta si se paga en Bs (solo cuotas con `bsPrice`). */
+  amountDueBs?: number | null;
   /** Saldo que el admin condonó al cerrar la cuota parcial. */
   writeOff?: { amount: number; reason: string; at: string | null } | null;
   confirmedPayment?: ChargeConfirmedPayment | null;
