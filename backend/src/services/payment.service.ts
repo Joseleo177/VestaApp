@@ -8,7 +8,7 @@ import { Receipt } from "../models/Receipt";
 import { BankEntry } from "../models/BankEntry";
 import { User } from "../models/User";
 import { HttpError } from "../middlewares/error.middleware";
-import { amountDue, baseAmount, clearWriteOff } from "./charge.service";
+import { amountDue, baseAmount, clearWriteOff, isBsLocked, markBsLocked } from "./charge.service";
 import { PropertyService } from "./property.service";
 import { getRateConfig, getRateForDate } from "./exchange-rate.service";
 import { RateCurrency } from "../models/ExchangeRateRecord";
@@ -54,6 +54,8 @@ export interface ChargeLike {
   amountPaid?: number | string | null;
   dueDate: string;
   status: ChargeStatus;
+  /** Ya abonada en Bs: cuesta `bsPrice` en cualquier moneda (ver `isBsLocked`). */
+  bsLocked?: boolean;
 }
 
 export interface ChargeApplication {
@@ -129,34 +131,17 @@ export interface PaymentAmounts {
    * Moneda con que se valora cada cuota en un pago en divisas, si no es la del
    * pago (el saldo a favor: ver `creditPricing`).
    */
-  currencyFor?: (charge: { id: string; status: ChargeStatus }) => PaymentCurrency;
+  currencyFor?: (charge: { id: string; status: ChargeStatus; bsLocked?: boolean }) => PaymentCurrency;
 }
 
 /**
- * Moneda con que el saldo a favor valora una cuota. El saldo está en divisas,
- * pero una cuota que ya se abonó en Bs se termina al precio en Bs (`bsPrice`
- * y mora si venció). Si no, un abono en Bs que pasa del precio en divisas
- * (p. ej. $217,59 de una cuota de $200 que en Bs cuesta $220) la deja
- * "cubierta" en $ y el saldo no puede cerrar los $2,41 que faltan.
+ * Moneda con que el saldo a favor valora una cuota. El saldo está en divisas
+ * (sin mora), pero una cuota que ya se abonó en Bs se termina como en Bs: al
+ * precio en Bs (eso ya lo hace `baseAmount` con `isBsLocked`) y con la mora si
+ * venció, como pasaría si el resto se pagara en Bs.
  */
 export function creditPricing(charge: { status: ChargeStatus }, paidInBs: boolean): PaymentCurrency {
   return charge.status === ChargeStatus.PARTIAL && paidInBs ? PaymentCurrency.BS : PaymentCurrency.DIVISAS;
-}
-
-/** Cuotas (de `ids`) con algún abono confirmado de un pago en Bs (no del saldo a favor). */
-async function chargesPaidInBs(manager: TxManager, ids: string[]): Promise<Set<string>> {
-  if (ids.length === 0) return new Set();
-  const rows = await manager
-    .createQueryBuilder(PaymentApplication, "a")
-    .innerJoin("a.payment", "p")
-    .innerJoin("a.charge", "c")
-    .select("DISTINCT c.id", "chargeId")
-    .where("c.id IN (:...ids)", { ids })
-    .andWhere("p.currency = :bs", { bs: PaymentCurrency.BS })
-    .andWhere("p.fromCredit = false")
-    .andWhere("p.status = :ok", { ok: PaymentStatus.CONFIRMED })
-    .getRawMany<{ chargeId: string }>();
-  return new Set(rows.map((r) => r.chargeId));
 }
 
 export interface Allocation<C> {
@@ -310,8 +295,8 @@ async function settlePayment(manager: TxManager, payment: Payment): Promise<Char
     payment.currency === PaymentCurrency.BS
       ? await ratesForPayment(payment, targets, primary)
       : {};
-  // El saldo a favor termina al precio en Bs las cuotas que ya se abonaron en Bs.
-  const paidInBs = payment.fromCredit ? await chargesPaidInBs(manager, targets.map((c) => c.id)) : null;
+  // Las cuotas ya abonadas en Bs se terminan al precio en Bs (`isBsLocked`).
+  await markBsLocked(targets, manager);
 
   const { steps, credit } = allocatePayment(
     targets,
@@ -320,7 +305,9 @@ async function settlePayment(manager: TxManager, payment: Payment): Promise<Char
       amount: Number(payment.amount),
       amountBs: payment.amountBs != null ? Number(payment.amountBs) : null,
       paymentDate: payment.paymentDate,
-      currencyFor: paidInBs ? (c) => creditPricing(c, paidInBs.has(c.id)) : undefined,
+      currencyFor: payment.fromCredit
+        ? (c) => creditPricing(c, isBsLocked(c))
+        : undefined,
     },
     rates,
     primary
@@ -537,7 +524,8 @@ export const PaymentService = {
 
     // Para cuotas PARTIAL, amountDue ya devuelve el saldo restante.
     // Se usa la fecha del pago del cliente para decidir si la mora aplica.
-    const dues = charges.map((c) => amountDue(c, input.currency, input.paymentDate));
+    await markBsLocked(charges);
+    const dues =charges.map((c) => amountDue(c, input.currency, input.paymentDate));
     const round2 = (n: number) => Math.round(n * 100) / 100;
     let amount = round2(dues.reduce((a, b) => a + b, 0));
 
@@ -668,9 +656,9 @@ export const PaymentService = {
 
       const round2 = (n: number) => Math.round(n * 100) / 100;
       // Misma valoración que hará settlePayment (ver `creditPricing`).
-      const paidInBs = await chargesPaidInBs(manager, ids);
+      await markBsLocked(charges, manager);
       const owed = round2(
-        charges.reduce((sum, c) => sum + amountDue(c, creditPricing(c, paidInBs.has(c.id)), today), 0)
+        charges.reduce((sum, c) => sum + amountDue(c, creditPricing(c, isBsLocked(c)), today), 0)
       );
       const amount = round2(Math.min(credit, owed));
       if (amount <= 0) throw new HttpError(409, "Las cuotas elegidas no tienen saldo pendiente");

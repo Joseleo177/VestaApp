@@ -110,4 +110,10 @@ export class Charge {
 
   @CreateDateColumn({ name: "created_at" })
   createdAt!: Date;
+
+  /**
+   * No es columna: si la cuota quedó con el precio en Bs por tener un abono en
+   * Bs. La pone `markBsLocked` en cuotas cargadas sin sus aplicaciones.
+   */
+  bsLocked?: boolean;
 }

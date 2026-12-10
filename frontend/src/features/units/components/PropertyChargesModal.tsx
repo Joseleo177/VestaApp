@@ -36,11 +36,12 @@ type Filter = "OPEN" | "PAID" | "ALL";
 const isOpen = (c: Charge) => c.status === ChargeStatus.PENDING || c.status === ChargeStatus.PARTIAL;
 const due = (c: Charge) => Number(c.amountDue ?? c.amount);
 /**
- * Precio en Bs de la cuota. Si ya tiene abonos, lo que importa es cuánto le
- * falta pagando en Bs: un abono en Bs contra el precio en Bs puede cubrir el
- * monto en divisas (la fila dice $0,00) y aun así dejar un resto.
+ * Precio en Bs de la cuota. Si ya se abonó en Bs, ese es su precio y lo que
+ * muestra la fila ya lo usa. Si tiene abonos en divisas, se dice cuánto le
+ * faltaría pagando en Bs.
  */
 function bsNote(c: Charge): string {
+  if (c.bsLocked) return `precio en Bs ${formatCurrency(Number(c.bsPrice), c.currency)} (abonó en Bs)`;
   const leftBs = Number(c.amountDueBs ?? 0);
   if (c.status === ChargeStatus.PARTIAL && c.amountDueBs != null) {
     return leftBs > 0.005

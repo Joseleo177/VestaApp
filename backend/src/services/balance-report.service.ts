@@ -3,6 +3,7 @@ import { AppDataSource } from "../config/data-source";
 import { Charge, ChargeStatus, ChargeType } from "../models/Charge";
 import { Property } from "../models/Property";
 import { SettingsService } from "./settings.service";
+import { basePriceSql } from "./charge.service";
 
 /**
  * Balance general / relación de pagos: una fila por departamento y una columna
@@ -74,7 +75,8 @@ export const BalanceReportService = {
       .addSelect("c.type", "type")
       .addSelect("c.status", "status")
       .addSelect("c.currency", "currency")
-      .addSelect("c.amount", "amount")
+      // Una cuota ya abonada en Bs se debe a su precio en Bs (`isBsLocked`).
+      .addSelect(basePriceSql("c"), "amount")
       .addSelect("c.mora_amount", "mora")
       .addSelect("c.amount_paid", "paid")
       .where("c.period < :end", { end })

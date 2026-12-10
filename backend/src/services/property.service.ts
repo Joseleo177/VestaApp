@@ -4,6 +4,7 @@ import { Tower } from "../models/Tower";
 import { Charge, ChargeStatus } from "../models/Charge";
 import { User } from "../models/User";
 import { HttpError } from "../middlewares/error.middleware";
+import { basePriceSql } from "./charge.service";
 
 const repo = () => AppDataSource.getRepository(Property);
 
@@ -41,10 +42,10 @@ export const PropertyService = {
   async listAll(): Promise<PropertyWithBalance[]> {
     const properties = await repo().find({ order: { code: "ASC" } });
 
-    // Cada cuota aporta lo que le falta, nunca un negativo: una cuota con precio
-    // en Bs (`bs_price`) abonada en Bs puede tener amount_paid > amount, y ese
-    // "sobrante" restaba la deuda de las demás cuotas del departamento (mismo
-    // criterio que amountDue: Math.max(0, …)).
+    // Cada cuota aporta lo que le falta, nunca un negativo (mismo criterio que
+    // amountDue: Math.max(0, …)), y una cuota ya abonada en Bs se cobra a su
+    // precio en Bs (`basePriceSql`).
+    const base = basePriceSql("charge");
     const rows = await AppDataSource.getRepository(Charge)
       .createQueryBuilder("charge")
       .select("charge.property_id", "propertyId")
@@ -52,7 +53,7 @@ export const PropertyService = {
         `COALESCE(SUM(GREATEST(0,
           CASE charge.status
             WHEN 'PARTIAL' THEN
-              (charge.amount - COALESCE(charge.amount_paid, 0)) +
+              (${base} - COALESCE(charge.amount_paid, 0)) +
               CASE WHEN charge.due_date < CURRENT_DATE THEN COALESCE(charge.mora_amount, 0) ELSE 0 END
             ELSE
               charge.amount +

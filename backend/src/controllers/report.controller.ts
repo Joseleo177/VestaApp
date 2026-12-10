@@ -84,8 +84,12 @@ export const ReportController = {
         .orderBy("property.id", "ASC")
         .addOrderBy("charge.period", "ASC")
         .getMany();
+      const { baseAmount, markBsLocked } = await import("../services/charge.service");
+      await markBsLocked(charges);
       const data = charges.map(c => {
-        const amountOwed = Number(c.amount) + Number(c.moraAmount) - Number(c.amountPaid);
+        // Una cuota ya abonada en Bs se debe a su precio en Bs (`isBsLocked`).
+        const base = baseAmount(c);
+        const amountOwed = base + Number(c.moraAmount) - Number(c.amountPaid);
         const isPastDue = new Date(c.dueDate) < new Date();
         let translatedStatus = "";
         if (isPastDue) {
@@ -102,9 +106,9 @@ export const ReportController = {
           "Periodo": c.period,
           "Descripción": c.description,
           "Tipo": c.type,
-          "Monto Base (divisas)": Number(c.amount),
+          "Monto Base (divisas)": base,
           "Mora (divisas)": Number(c.moraAmount),
-          "Total Cuota (divisas)": Number(c.amount) + Number(c.moraAmount),
+          "Total Cuota (divisas)": base + Number(c.moraAmount),
           "Pagado (divisas)": Number(c.amountPaid),
           "Adeudado (divisas)": amountOwed,
           "Tasa de Cobro": c.currency ?? "EUR",

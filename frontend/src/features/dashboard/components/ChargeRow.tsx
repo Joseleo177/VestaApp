@@ -110,7 +110,12 @@ export function ChargeRow({ charge: c, multiUnit, check, onPay }: ChargeRowProps
               {c.bsPrice != null && c.bsPrice !== c.amount && (
                 <>
                   <Sep />
-                  <span>{formatCurrency(c.bsPrice, c.currency)} si pagas en Bs</span>
+                  {/* Ya abonada en Bs: el precio en Bs vale para el resto, pague como pague. */}
+                  <span>
+                    {c.bsLocked
+                      ? `Precio en Bs ${formatCurrency(c.bsPrice, c.currency)}`
+                      : `${formatCurrency(c.bsPrice, c.currency)} si pagas en Bs`}
+                  </span>
                 </>
               )}
               {c.status === ChargeStatus.PARTIAL && paid > 0 && (

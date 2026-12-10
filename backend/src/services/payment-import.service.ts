@@ -4,7 +4,7 @@ import { Charge, ChargeStatus } from "../models/Charge";
 import { Property } from "../models/Property";
 import { Payment, PaymentCurrency, PaymentStatus } from "../models/Payment";
 import { BankEntry, BankEntryCurrency } from "../models/BankEntry";
-import { amountDue } from "./charge.service";
+import { amountDue, markBsLocked } from "./charge.service";
 import {
   PaymentService,
   allocatePayment,
@@ -353,6 +353,7 @@ export const PaymentImportService = {
     const charges = await AppDataSource.getRepository(Charge).find({
       relations: { property: { owner: true } },
     });
+    await markBsLocked(charges);
 
     // Estado mutable en memoria: nunca se guarda.
     const sim: SimCharge[] = charges.map((c) => ({
@@ -365,6 +366,7 @@ export const PaymentImportService = {
       moraAmount: Number(c.moraAmount ?? 0),
       amountPaid: Number(c.amountPaid ?? 0),
       status: c.status,
+      bsLocked: c.bsLocked ?? false,
       currency: chargeRateCurrency(c),
       propertyId: c.property?.id ?? "",
     }));
@@ -600,6 +602,8 @@ export const PaymentImportService = {
         if (charge.status === ChargeStatus.EXONERATED) continue;
         charge.amountPaid = app.amountPaid;
         charge.status = app.status;
+        // Un abono en Bs deja la cuota con el precio en Bs (`isBsLocked`).
+        if (r.moneda === PaymentCurrency.BS && app.applied > 0) charge.bsLocked = true;
         out.targetSettled = app.status === ChargeStatus.PAID;
         if (out.targetSettled) settledCharges.add(target.id);
       }
@@ -818,6 +822,7 @@ export const PaymentImportService = {
     const charges = await AppDataSource.getRepository(Charge).find({
       relations: { property: true },
     });
+    await markBsLocked(charges);
 
     const pendingByProp = new Map<string, Charge[]>();
     for (const c of charges) {

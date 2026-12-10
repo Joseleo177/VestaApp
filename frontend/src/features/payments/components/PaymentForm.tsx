@@ -168,8 +168,12 @@ export function PaymentForm({ charges, defaultChargeId, defaultChargeIds, credit
     return payDate.getTime() > dueDate.getTime();
   };
   const round2 = (n: number) => Math.round(n * 100) / 100;
-  /** Precio de la cuota según la moneda: en Bs puede ser otro (p. ej. una promoción). */
-  const priceFor = (c: Charge, bs: boolean) => (bs && (c.bsPrice ?? 0) > 0 ? Number(c.bsPrice) : c.amount);
+  /**
+   * Precio de la cuota según la moneda: en Bs puede ser otro (p. ej. una
+   * promoción). Si ya se abonó en Bs, el precio en Bs vale para el resto.
+   */
+  const priceFor = (c: Charge, bs: boolean) =>
+    (bs || c.bsLocked) && (c.bsPrice ?? 0) > 0 ? Number(c.bsPrice) : c.amount;
   /**
    * Lo que se paga por la cuota, como lo calcula el backend: su precio en esa
    * moneda, más la mora si ya venció y es en Bs (en divisas se anula), menos lo abonado.
@@ -184,7 +188,8 @@ export function PaymentForm({ charges, defaultChargeId, defaultChargeIds, credit
   const moraAnnulled = !isBS && overdueAtPaymentDate && (selected?.moraAmount ?? 0) > 0;
   const amountEurForBs = selected ? dueIn(selected, true) : 0;
   // Lo que cuesta de más pagar en Bs las cuotas elegidas (promoción por pagar en divisas).
-  const bsExtra = round2(selectedCharges.reduce((sum, c) => sum + priceFor(c, true) - c.amount, 0));
+  // Las ya abonadas en Bs cuestan lo mismo en las dos monedas.
+  const bsExtra = round2(selectedCharges.reduce((sum, c) => sum + priceFor(c, true) - priceFor(c, false), 0));
 
   const promo =
     Math.abs(bsExtra) < 0.005

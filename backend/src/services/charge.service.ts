@@ -22,17 +22,82 @@ export function isOverdue(charge: Charge, asOfDate?: string): boolean {
   return new Date(charge.dueDate).getTime() < ref;
 }
 
+/** Lo mínimo para saber si una cuota quedó con el precio en Bs (ver `isBsLocked`). */
+export interface BsLockable {
+  bsLocked?: boolean;
+  applications?: {
+    payment?: { currency?: string | null; fromCredit?: boolean | null; status?: string | null } | null;
+  }[] | null;
+}
+
+/**
+ * Una cuota con precio en Bs (`bsPrice`) que ya recibió un abono confirmado de
+ * un pago en Bs queda con ese precio: lo que falta se calcula contra `bsPrice`
+ * sin importar con qué se pague el resto. Si no, un abono en Bs que pasa del
+ * precio en divisas (p. ej. $217,59 de una cuota de $200 que en Bs cuesta
+ * $220) la dejaba "cubierta" y nadie cobraba los $2,41 que faltan.
+ *
+ * Se lee de `bsLocked` (lo pone `markBsLocked`) o, si no, de las aplicaciones
+ * cargadas con su pago. Sin ninguna de las dos, la cuota va al precio en divisas.
+ */
+export function isBsLocked(charge: BsLockable): boolean {
+  if (charge.bsLocked !== undefined) return charge.bsLocked;
+  return !!charge.applications?.some(
+    (a) =>
+      a.payment?.currency === PaymentCurrency.BS &&
+      !a.payment?.fromCredit &&
+      a.payment?.status === PaymentStatus.CONFIRMED
+  );
+}
+
+/** Lo mismo que `isBsLocked`, en SQL, para la cuota con alias `alias`. */
+export const bsLockedSql = (alias: string) =>
+  `EXISTS (SELECT 1 FROM payment_applications bl_a JOIN payments bl_p ON bl_p.id = bl_a.payment_id
+     WHERE bl_a.charge_id = ${alias}.id AND bl_p.currency = '${PaymentCurrency.BS}'
+       AND bl_p.from_credit = false AND bl_p.status = '${PaymentStatus.CONFIRMED}')`;
+
+/** Precio de la cuota para la deuda que se muestra (`baseAmount` sin moneda), en SQL. */
+export const basePriceSql = (alias: string) =>
+  `CASE WHEN COALESCE(${alias}.bs_price, 0) > 0 AND ${bsLockedSql(alias)}
+        THEN ${alias}.bs_price ELSE ${alias}.amount END`;
+
+/**
+ * Marca `bsLocked` en cuotas cargadas sin sus aplicaciones, con una sola
+ * consulta. Hace falta antes de calcular deuda o repartir un pago.
+ */
+export async function markBsLocked(
+  charges: Charge[],
+  manager: EntityManager = AppDataSource.manager
+): Promise<void> {
+  const withBs = charges.filter((c) => Number(c.bsPrice ?? 0) > 0);
+  for (const c of charges) c.bsLocked = false;
+  if (withBs.length === 0) return;
+  const rows = await manager
+    .createQueryBuilder(PaymentApplication, "a")
+    .innerJoin("a.payment", "p")
+    .innerJoin("a.charge", "c")
+    .select("DISTINCT c.id", "chargeId")
+    .where("c.id IN (:...ids)", { ids: withBs.map((c) => c.id) })
+    .andWhere("p.currency = :bs", { bs: PaymentCurrency.BS })
+    .andWhere("p.fromCredit = false")
+    .andWhere("p.status = :ok", { ok: PaymentStatus.CONFIRMED })
+    .getRawMany<{ chargeId: string }>();
+  const locked = new Set(rows.map((r) => r.chargeId));
+  for (const c of withBs) c.bsLocked = locked.has(c.id);
+}
+
 /**
  * Monto base de la cuota según la moneda del pago. En Bs puede costar otra cosa
  * (`bsPrice`, p. ej. una promoción por pagar en divisas); sin moneda —la deuda
- * que se muestra— se usa el monto en divisas.
+ * que se muestra— se usa el monto en divisas. Una cuota ya abonada en Bs
+ * cuesta `bsPrice` en cualquier moneda (`isBsLocked`).
  */
 export function baseAmount(
-  charge: { amount: number | string; bsPrice?: number | string | null },
+  charge: { amount: number | string; bsPrice?: number | string | null } & BsLockable,
   currency?: PaymentCurrency
 ): number {
   const bs = Number(charge.bsPrice ?? 0);
-  return currency === PaymentCurrency.BS && bs > 0 ? bs : Number(charge.amount);
+  return bs > 0 && (currency === PaymentCurrency.BS || isBsLocked(charge)) ? bs : Number(charge.amount);
 }
 
 /**
@@ -221,6 +286,7 @@ export const ChargeService = {
         { property: { authorized: { id: userId } }, status: ChargeStatus.PARTIAL },
       ],
     });
+    await markBsLocked(charges);
     const byCurrency: Record<RateCurrency, number> = { [RateCurrency.USD]: 0, [RateCurrency.EUR]: 0 };
     let total = 0;
     for (const c of charges) {
@@ -450,7 +516,10 @@ export const ChargeService = {
       relations: {
         payments: { submittedBy: true },
         paymentTargets: { payment: { submittedBy: true } },
+        // Para saber si la cuota quedó con el precio en Bs (`isBsLocked`).
+        applications: { payment: true },
       },
+      relationLoadStrategy: "query",
     });
   },
 
@@ -478,6 +547,7 @@ export const ChargeService = {
       relations: { property: { owner: true } },
     });
     if (!charge) throw new HttpError(404, "Cuota no encontrada");
+    await markBsLocked([charge]);
     return charge;
   },
 
@@ -595,6 +665,7 @@ export const ChargeService = {
       }
 
       // Lo que el panel muestra como pendiente (con mora si ya venció).
+      await markBsLocked([charge], manager);
       const remaining = amountDue(charge);
       if (remaining <= 0) throw new HttpError(409, "La cuota no tiene saldo pendiente");
 
