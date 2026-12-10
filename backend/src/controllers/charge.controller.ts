@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { In } from "typeorm";
 import { AppDataSource } from "../config/data-source";
 import { ChargeService, amountDue, isOverdue } from "../services/charge.service";
+import { creditPricing } from "../services/payment.service";
 import { PropertyService } from "../services/property.service";
 import { User } from "../models/User";
 import { Charge, ChargeStatus, ChargeType } from "../models/Charge";
@@ -70,6 +71,22 @@ function serializeCharge(charge: import("../models/Charge").Charge) {
     amountDueDivisas: isPartial ? amountDue(charge, PaymentCurrency.DIVISAS) : Number(charge.amount),
     /** Lo que falta si se paga en Bs (cuotas con `bsPrice`); null si cuesta lo mismo. */
     amountDueBs: charge.bsPrice != null ? amountDue(charge, PaymentCurrency.BS) : null,
+    /**
+     * Lo que cubre el saldo a favor: en divisas, salvo si ya se abonó en Bs
+     * (ver `creditPricing`). Sin las aplicaciones cargadas, en divisas.
+     */
+    amountDueCredit: amountDue(
+      charge,
+      creditPricing(
+        charge,
+        !!charge.applications?.some(
+          (a) =>
+            a.payment?.currency === PaymentCurrency.BS &&
+            !a.payment?.fromCredit &&
+            a.payment?.status === PaymentStatus.CONFIRMED
+        )
+      )
+    ),
     writeOff:
       Number(charge.writeOffAmount) > 0
         ? {

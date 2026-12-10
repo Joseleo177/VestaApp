@@ -125,6 +125,38 @@ export interface PaymentAmounts {
   amount: number;
   amountBs: number | null;
   paymentDate?: string;
+  /**
+   * Moneda con que se valora cada cuota en un pago en divisas, si no es la del
+   * pago (el saldo a favor: ver `creditPricing`).
+   */
+  currencyFor?: (charge: { id: string; status: ChargeStatus }) => PaymentCurrency;
+}
+
+/**
+ * Moneda con que el saldo a favor valora una cuota. El saldo está en divisas,
+ * pero una cuota que ya se abonó en Bs se termina al precio en Bs (`bsPrice`
+ * y mora si venció). Si no, un abono en Bs que pasa del precio en divisas
+ * (p. ej. $217,59 de una cuota de $200 que en Bs cuesta $220) la deja
+ * "cubierta" en $ y el saldo no puede cerrar los $2,41 que faltan.
+ */
+export function creditPricing(charge: { status: ChargeStatus }, paidInBs: boolean): PaymentCurrency {
+  return charge.status === ChargeStatus.PARTIAL && paidInBs ? PaymentCurrency.BS : PaymentCurrency.DIVISAS;
+}
+
+/** Cuotas (de `ids`) con algún abono confirmado de un pago en Bs (no del saldo a favor). */
+async function chargesPaidInBs(manager: TxManager, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await manager
+    .createQueryBuilder(PaymentApplication, "a")
+    .innerJoin("a.payment", "p")
+    .innerJoin("a.charge", "c")
+    .select("DISTINCT c.id", "chargeId")
+    .where("c.id IN (:...ids)", { ids })
+    .andWhere("p.currency = :bs", { bs: PaymentCurrency.BS })
+    .andWhere("p.fromCredit = false")
+    .andWhere("p.status = :ok", { ok: PaymentStatus.CONFIRMED })
+    .getRawMany<{ chargeId: string }>();
+  return new Set(rows.map((r) => r.chargeId));
 }
 
 export interface Allocation<C> {
@@ -165,7 +197,8 @@ export function allocatePayment<C extends ChargeLike & { id: string; currency?: 
     let remaining = pay.amount;
     for (const charge of queue) {
       if (exhausted(charge, remaining)) break;
-      const app = computeApplication(charge, remaining, pay.currency, pay.paymentDate);
+      const currency = pay.currencyFor?.(charge) ?? pay.currency;
+      const app = computeApplication(charge, remaining, currency, pay.paymentDate);
       steps.push({ charge, app });
       remaining = app.excess;
     }
@@ -277,6 +310,8 @@ async function settlePayment(manager: TxManager, payment: Payment): Promise<Char
     payment.currency === PaymentCurrency.BS
       ? await ratesForPayment(payment, targets, primary)
       : {};
+  // El saldo a favor termina al precio en Bs las cuotas que ya se abonaron en Bs.
+  const paidInBs = payment.fromCredit ? await chargesPaidInBs(manager, targets.map((c) => c.id)) : null;
 
   const { steps, credit } = allocatePayment(
     targets,
@@ -285,6 +320,7 @@ async function settlePayment(manager: TxManager, payment: Payment): Promise<Char
       amount: Number(payment.amount),
       amountBs: payment.amountBs != null ? Number(payment.amountBs) : null,
       paymentDate: payment.paymentDate,
+      currencyFor: paidInBs ? (c) => creditPricing(c, paidInBs.has(c.id)) : undefined,
     },
     rates,
     primary
@@ -566,7 +602,8 @@ export const PaymentService = {
 
   /**
    * Paga cuotas con el saldo a favor del titular. Queda como un pago en divisas
-   * ya confirmado (sin mora, como cualquier pago en $), con sus aplicaciones y
+   * ya confirmado (sin mora, como cualquier pago en $; salvo las cuotas ya
+   * abonadas en Bs, que se terminan al precio en Bs: `creditPricing`), con sus aplicaciones y
    * su recibo si cierra alguna cuota, para que se pueda revertir igual que los
    * demás. Usa lo que alcance del saldo, sin pasar de lo que deben las cuotas.
    */
@@ -630,8 +667,10 @@ export const PaymentService = {
       if (!owner || credit <= 0.005) throw new HttpError(409, "No hay saldo a favor disponible");
 
       const round2 = (n: number) => Math.round(n * 100) / 100;
+      // Misma valoración que hará settlePayment (ver `creditPricing`).
+      const paidInBs = await chargesPaidInBs(manager, ids);
       const owed = round2(
-        charges.reduce((sum, c) => sum + amountDue(c, PaymentCurrency.DIVISAS, today), 0)
+        charges.reduce((sum, c) => sum + amountDue(c, creditPricing(c, paidInBs.has(c.id)), today), 0)
       );
       const amount = round2(Math.min(credit, owed));
       if (amount <= 0) throw new HttpError(409, "Las cuotas elegidas no tienen saldo pendiente");

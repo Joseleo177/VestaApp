@@ -277,10 +277,14 @@ export function PaymentForm({ charges, defaultChargeId, defaultChargeIds, credit
     }
   };
 
-  // Con saldo a favor se paga en divisas (sin mora), hasta donde alcance.
+  // Con saldo a favor se paga en divisas (sin mora), hasta donde alcance; una
+  // cuota ya abonada en Bs se termina al precio en Bs (lo calcula el backend).
   const owedDivisas = round2(
     selectedCharges.reduce(
-      (sum, c) => sum + (c.status === ChargeStatus.PARTIAL ? Math.max(0, c.amount - (c.amountPaid ?? 0)) : c.amount),
+      (sum, c) =>
+        sum +
+        (c.amountDueCredit ??
+          (c.status === ChargeStatus.PARTIAL ? Math.max(0, c.amount - (c.amountPaid ?? 0)) : c.amount)),
       0
     )
   );

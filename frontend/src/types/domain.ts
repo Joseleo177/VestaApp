@@ -131,6 +131,8 @@ export interface Charge {
   amountDueDivisas?: number;
   /** Lo que falta si se paga en Bs (solo cuotas con `bsPrice`). */
   amountDueBs?: number | null;
+  /** Lo que cubre el saldo a favor (al precio en Bs si ya se abonó en Bs). */
+  amountDueCredit?: number;
   /** Saldo que el admin condonó al cerrar la cuota parcial. */
   writeOff?: { amount: number; reason: string; at: string | null } | null;
   confirmedPayment?: ChargeConfirmedPayment | null;
