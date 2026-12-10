@@ -41,11 +41,15 @@ export const PropertyService = {
   async listAll(): Promise<PropertyWithBalance[]> {
     const properties = await repo().find({ order: { code: "ASC" } });
 
+    // Cada cuota aporta lo que le falta, nunca un negativo: una cuota con precio
+    // en Bs (`bs_price`) abonada en Bs puede tener amount_paid > amount, y ese
+    // "sobrante" restaba la deuda de las demás cuotas del departamento (mismo
+    // criterio que amountDue: Math.max(0, …)).
     const rows = await AppDataSource.getRepository(Charge)
       .createQueryBuilder("charge")
       .select("charge.property_id", "propertyId")
       .addSelect(
-        `COALESCE(SUM(
+        `COALESCE(SUM(GREATEST(0,
           CASE charge.status
             WHEN 'PARTIAL' THEN
               (charge.amount - COALESCE(charge.amount_paid, 0)) +
@@ -54,7 +58,7 @@ export const PropertyService = {
               charge.amount +
               CASE WHEN charge.due_date < CURRENT_DATE THEN COALESCE(charge.mora_amount, 0) ELSE 0 END
           END
-        ), 0)`,
+        )), 0)`,
         "balance"
       )
       .where("charge.status IN (:...statuses)", {
